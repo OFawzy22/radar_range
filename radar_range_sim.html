@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Radar Range Equation Simulator</title>
+<style>
+  :root{--bg:#f4f6fa;--card:#fff;--ink:#1a2540;--mut:#5b6785;--line:#d8deea;--acc:#2f6fbe;--red:#d33;--grn:#2a9d3f;--pur:#7b3fb5}
+  *{box-sizing:border-box}
+  body{margin:0;font-family:Segoe UI,Roboto,Arial,sans-serif;background:var(--bg);color:var(--ink)}
+  header{background:#182a4d;color:#fff;padding:14px 22px}
+  header h1{margin:0;font-size:20px}
+  header p{margin:3px 0 0;font-size:13px;opacity:.8}
+  .wrap{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:14px;padding:14px;max-width:1500px;margin:auto}
+  @media(max-width:950px){.wrap{grid-template-columns:1fr}}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px}
+  .card h2{margin:0 0 8px;font-size:14px;color:var(--mut);font-weight:600}
+  canvas{width:100%;display:block}
+  #cMain{height:380px}#cScale{height:210px}#cTgt{height:190px}
+  .ctrl{display:grid;grid-template-columns:110px 1fr 90px;gap:8px;align-items:center;margin:6px 0;font-size:13px}
+  .ctrl input{width:100%}
+  .ctrl .v{text-align:right;font-variant-numeric:tabular-nums;font-weight:600}
+  .ctrl.off{opacity:.35}
+  .row{display:flex;gap:18px;flex-wrap:wrap;margin-top:8px}
+  fieldset{border:1px solid var(--line);border-radius:8px;padding:6px 10px;font-size:13px;margin:0;min-width:180px}
+  legend{font-size:12px;color:var(--mut)}
+  label.r{display:block;margin:3px 0;cursor:pointer}
+  pre{margin:0;font-family:Consolas,monospace;font-size:13px;line-height:1.5;white-space:pre-wrap}
+  .warn{color:#b3261e;font-weight:600}
+  button{background:var(--acc);color:#fff;border:0;border-radius:6px;padding:7px 12px;font-size:13px;cursor:pointer}
+  #test{margin-top:8px;font-size:13px}
+  .ok{color:var(--grn)}
+  small{color:var(--mut)}
+</style>
+</head>
+<body>
+<header>
+  <h1>Radar Range Equation Simulator</h1>
+  <p>Chapter 3 formulas: Eq. 3-6, 3-8, 3-9, 3-10, 3-17, 3-20 &nbsp;|&nbsp; works offline, just open this file in a browser</p>
+</header>
+
+<div class="wrap">
+  <div>
+    <div class="card"><h2>Echo power vs. range: detection ends where Pr meets S<sub>min</sub></h2><canvas id="cMain"></canvas></div>
+    <div class="card" style="margin-top:14px">
+      <h2>Parameters</h2>
+      <div id="sliders"></div>
+      <div class="row">
+        <fieldset><legend>Hold constant (frequency changes)</legend>
+          <label class="r"><input type="radio" name="mode" value="aperture" checked> Fixed aperture: dish d (Eq 3-9)</label>
+          <label class="r"><input type="radio" name="mode" value="gain"> Fixed gain: G (Eq 3-10)</label>
+        </fieldset>
+        <fieldset id="tgtset"><legend>Target preset (σ)</legend></fieldset>
+      </div>
+    </div>
+  </div>
+
+  <div>
+    <div class="card"><h2>Range multiplier when each parameter is doubled</h2><canvas id="cScale"></canvas></div>
+    <div class="card" style="margin-top:14px"><h2>R<sub>max</sub> by target (same radar)</h2><canvas id="cTgt"></canvas></div>
+    <div class="card" style="margin-top:14px"><h2>Readout</h2><pre id="readout"></pre></div>
+    <div class="card" style="margin-top:14px"><h2>Check against the lecture</h2>
+      <button id="btnTest">Run the 3 solved problems</button><div id="test"></div></div>
+  </div>
+</div>
+
+<script>
+const C=3e8, K=1.38e-23, T0=300, FP=4*Math.PI;
+const TARGETS={"Bird":0.01,"Drone":0.1,"Small aircraft":3.45,"Airliner":100,"Custom":null};
+
+/* ---------- physics ---------- */
+const rmaxGain=(Pt,G,s,lam,Smin)=>Math.pow(Pt*G*G*s*lam*lam/(Math.pow(FP,3)*Smin),0.25);   // Eq 3-10
+const rmaxAper=(Pt,Ae,s,lam,Smin)=>Math.pow(Pt*Ae*Ae*s/(FP*lam*lam*Smin),0.25);            // Eq 3-9
+const prx=(R,Pt,G,s,Ae)=>Pt*G*s*Ae/(FP*FP*Math.pow(R,4));                                  // Eq 3-6
+
+function solve(p){
+  const lam=C/(p.f*1e9); let Ae,G;
+  if(p.mode==="aperture"){Ae=0.65*Math.PI*p.d*p.d/4; G=FP*Ae/(lam*lam);}   // Eq 3-20, 3-8
+  else{G=Math.pow(10,p.GdB/10); Ae=G*lam*lam/FP;}
+  const F=Math.pow(10,p.FdB/10);
+  const Smin=(F-1)*K*T0*p.B*1e6;                                            // Eq 3-17
+  const Pt=p.Pt*1e3;
+  return {lam,Ae,G,F,Smin,Pt,Rmax:rmaxGain(Pt,G,p.sigma,lam,Smin),Runamb:C/(2*p.prf*1e3)};
+}
+
+/* ---------- state + sliders ---------- */
+const S={Pt:100,d:2,GdB:40,sigma:3.45,f:10,FdB:3,B:1,prf:1,mode:"aperture"};
+const CFG=[
+ {k:"Pt",   label:"Power Pt",     min:0,   max:4,  step:.01,log:1,u:"kW"},
+ {k:"d",    label:"Dish diameter",min:.2,  max:10, step:.05,log:0,u:"m"},
+ {k:"GdB",  label:"Gain G",       min:10,  max:60, step:.5, log:0,u:"dB"},
+ {k:"sigma",label:"RCS σ",        min:-3,  max:3,  step:.01,log:1,u:"m²"},
+ {k:"f",    label:"Frequency",    min:1,   max:40, step:.5, log:0,u:"GHz"},
+ {k:"FdB",  label:"Noise figure F",min:.5, max:10, step:.1, log:0,u:"dB"},
+ {k:"B",    label:"Bandwidth B",  min:-1,  max:2,  step:.01,log:1,u:"MHz"},
+ {k:"prf",  label:"PRF",          min:-1,  max:2,  step:.01,log:1,u:"kHz"},
+];
+const el={};
+const slWrap=document.getElementById("sliders");
+CFG.forEach(c=>{
+  const d=document.createElement("div"); d.className="ctrl";
+  d.innerHTML=`<span>${c.label}</span><input type="range" min="${c.min}" max="${c.max}" step="${c.step}"><span class="v"></span>`;
+  slWrap.appendChild(d);
+  c.row=d; c.inp=d.querySelector("input"); c.out=d.querySelector(".v");
+  c.inp.value=c.log?Math.log10(S[c.k]):S[c.k];
+  c.inp.addEventListener("input",()=>{
+    S[c.k]=c.log?Math.pow(10,+c.inp.value):+c.inp.value;
+    if(c.k==="sigma") setTargetRadio("Custom");
+    draw();
+  });
+});
+const cfg=k=>CFG.find(c=>c.k===k);
+const fmt=(x,dg=3)=>Number(x.toPrecision(dg)).toLocaleString("en-US",{maximumFractionDigits:6});
+
+/* target radios */
+const tset=document.getElementById("tgtset");
+Object.keys(TARGETS).forEach(t=>{
+  const l=document.createElement("label"); l.className="r";
+  l.innerHTML=`<input type="radio" name="tgt" value="${t}" ${t==="Small aircraft"?"checked":""}> ${t}${TARGETS[t]!=null?` <small>(${TARGETS[t]} m²)</small>`:""}`;
+  tset.appendChild(l);
+  l.querySelector("input").addEventListener("change",()=>{
+    if(TARGETS[t]!=null){S.sigma=TARGETS[t]; cfg("sigma").inp.value=Math.log10(S.sigma); draw();}
+  });
+});
+function setTargetRadio(v){document.querySelector(`input[name=tgt][value="${v}"]`).checked=true;}
+
+/* mode radios */
+document.querySelectorAll("input[name=mode]").forEach(r=>r.addEventListener("change",()=>{
+  const was=S.mode; S.mode=r.value;
+  if(was==="aperture"&&S.mode==="gain"){          // start from gain of the current dish
+    const g=10*Math.log10(solve({...S,mode:"aperture"}).G);
+    S.GdB=Math.min(60,Math.max(10,g)); cfg("GdB").inp.value=S.GdB;
+  }
+  draw();
+}));
+
+/* ---------- canvas helpers ---------- */
+function setup(c){
+  const dpr=window.devicePixelRatio||1, w=c.clientWidth, h=c.clientHeight;
+  c.width=w*dpr; c.height=h*dpr;
+  const g=c.getContext("2d"); g.setTransform(dpr,0,0,dpr,0,0); g.clearRect(0,0,w,h);
+  g.font="12px Segoe UI, Arial, sans-serif"; return {g,w,h};
+}
+const INK="#1a2540", GRID="#e3e8f2", MUT="#5b6785";
+
+function drawMain(r){
+  const {g,w,h}=setup(document.getElementById("cMain"));
+  const Rm=r.Rmax, L=62,Rg=16,T=12,Bt=42;
+  const lx0=Math.log10(Rm/30/1e3), lx1=Math.log10(Rm*6/1e3);
+  const SminDB=10*Math.log10(r.Smin);
+  const PrAt=R=>10*Math.log10(prx(R,r.Pt,r.G,S.sigma,r.Ae));
+  const y1=PrAt(Rm/30)+3, y0=SminDB-40;
+  const X=x=>L+(Math.log10(x)-lx0)/(lx1-lx0)*(w-L-Rg);
+  const Y=y=>T+(y1-y)/(y1-y0)*(h-T-Bt);
+  // grid
+  g.lineWidth=1; g.textAlign="center"; g.fillStyle=MUT;
+  for(let n=Math.floor(lx0);n<=Math.ceil(lx1);n++)for(const m of [1,2,5]){
+    const v=m*Math.pow(10,n); if(Math.log10(v)<lx0||Math.log10(v)>lx1)continue;
+    g.strokeStyle=m===1?"#cfd6e6":GRID; g.beginPath(); g.moveTo(X(v),T); g.lineTo(X(v),h-Bt); g.stroke();
+    if(m===1||m===2||m===5) g.fillText(fmt(v,2),X(v),h-Bt+15);
+  }
+  g.textAlign="right";
+  for(let y=Math.ceil(y0/20)*20;y<=y1;y+=20){
+    g.strokeStyle="#cfd6e6"; g.beginPath(); g.moveTo(L,Y(y)); g.lineTo(w-Rg,Y(y)); g.stroke();
+    g.fillText(y,L-6,Y(y)+4);
+  }
+  g.strokeStyle=INK; g.strokeRect(L,T,w-L-Rg,h-T-Bt);
+  g.fillStyle=INK; g.textAlign="center"; g.fillText("Range R [km]",L+(w-L-Rg)/2,h-6);
+  g.save(); g.translate(14,T+(h-T-Bt)/2); g.rotate(-Math.PI/2); g.fillText("Power [dBW]",0,0); g.restore();
+  // no-detect shade
+  g.fillStyle="rgba(220,50,50,.07)"; g.fillRect(X(Rm/1e3),T,w-Rg-X(Rm/1e3),h-T-Bt);
+  // Smin
+  g.strokeStyle="#d33"; g.setLineDash([6,4]); g.lineWidth=1.6;
+  g.beginPath(); g.moveTo(L,Y(SminDB)); g.lineTo(w-Rg,Y(SminDB)); g.stroke();
+  // Rmax line
+  g.strokeStyle="#2a9d3f"; g.setLineDash([2,3]);
+  g.beginPath(); g.moveTo(X(Rm/1e3),T); g.lineTo(X(Rm/1e3),h-Bt); g.stroke();
+  // Runamb
+  const ru=r.Runamb/1e3;
+  if(Math.log10(ru)>lx0&&Math.log10(ru)<lx1){
+    g.strokeStyle="#7b3fb5"; g.setLineDash([8,3,2,3]);
+    g.beginPath(); g.moveTo(X(ru),T); g.lineTo(X(ru),h-Bt); g.stroke();
+  }
+  g.setLineDash([]);
+  // curve
+  g.strokeStyle="#2f6fbe"; g.lineWidth=2.4; g.beginPath();
+  for(let i=0;i<=240;i++){
+    const R=Math.pow(10,lx0+(lx1-lx0)*i/240)*1e3, y=PrAt(R);
+    i?g.lineTo(X(R/1e3),Y(y)):g.moveTo(X(R/1e3),Y(y));
+  }
+  g.stroke();
+  // marker
+  g.fillStyle="#2a9d3f"; g.beginPath(); g.arc(X(Rm/1e3),Y(SminDB),6,0,7); g.fill();
+  g.fillStyle="#d33"; g.textAlign="left"; g.fillText("not detected",X(Rm/1e3)+8,Y(SminDB)-8);
+  // legend
+  const items=[["#2f6fbe","Received power Pr (Eq 3-6), ∝ 1/R⁴"],["#d33","Smin (Eq 3-17)"],["#2a9d3f",`Rmax = ${fmt(Rm/1e3,4)} km`],["#7b3fb5",`c/2PRF = ${fmt(ru,4)} km`]];
+  g.textAlign="left"; items.forEach((it,i)=>{
+    g.fillStyle=it[0]; g.fillRect(w-Rg-250,T+8+i*17,14,4); g.fillStyle=INK; g.fillText(it[1],w-Rg-230,T+13+i*17);
+  });
+}
+
+function drawBars(id,items,o){
+  const {g,w,h}=setup(document.getElementById(id));
+  const L=118,Rg=70,T=6,Bt=22, n=items.length, bh=(h-T-Bt)/n;
+  const X=o.log?(v=>L+(Math.log10(v)-Math.log10(o.min))/(Math.log10(o.max)-Math.log10(o.min))*(w-L-Rg))
+              :(v=>L+(v-o.min)/(o.max-o.min)*(w-L-Rg));
+  g.fillStyle=MUT; g.textAlign="center";
+  (o.ticks||[]).forEach(t=>{g.strokeStyle=GRID;g.beginPath();g.moveTo(X(t),T);g.lineTo(X(t),h-Bt);g.stroke();g.fillText(fmt(t,2),X(t),h-6);});
+  items.forEach((it,i)=>{
+    const y=T+i*bh+bh*.15, x0=X(o.log?o.min:0>o.min?0:o.min), x1=X(it.v);
+    g.fillStyle=it.c; g.fillRect(x0,y,Math.max(1,x1-x0),bh*.7);
+    g.fillStyle=INK; g.textAlign="right"; g.fillText(it.n,L-8,y+bh*.45);
+    g.textAlign="left"; g.fillText(it.t,x1+6,y+bh*.45);
+  });
+  if(o.ref!=null){g.strokeStyle=INK;g.lineWidth=1.2;g.beginPath();g.moveTo(X(o.ref),T);g.lineTo(X(o.ref),h-Bt);g.stroke();g.lineWidth=1;}
+}
+
+/* ---------- main update ---------- */
+function draw(){
+  const r=solve(S), Rm=r.Rmax;
+  // slider labels + active state
+  CFG.forEach(c=>{
+    const v=S[c.k]; c.out.textContent=`${fmt(v,3)} ${c.u}`;
+  });
+  cfg("d").row.classList.toggle("off",S.mode!=="aperture");
+  cfg("GdB").row.classList.toggle("off",S.mode!=="gain");
+
+  drawMain(r);
+
+  // doubling bars
+  const ratio=m=>{const q={...S}; m(q); return solve(q).Rmax/Rm;};
+  const antLabel=S.mode==="aperture"?"Aperture Ae ×2":"Gain G ×2";
+  const it=[
+    ["Power Pt ×2",ratio(q=>q.Pt*=2)],
+    [antLabel,ratio(q=>{S.mode==="aperture"?q.d*=Math.SQRT2:q.GdB+=10*Math.log10(2);})],
+    ["RCS σ ×2",ratio(q=>q.sigma*=2)],
+    ["Frequency ×2",ratio(q=>q.f*=2)],
+    ["Bandwidth B ×2",ratio(q=>q.B*=2)],
+    ["Noise (F−1) ×2",ratio(q=>q.FdB=10*Math.log10(2*(r.F-1)+1))],
+  ].map(a=>({n:a[0],v:a[1],t:"×"+a[1].toFixed(3),c:a[1]>=1?"#2a9d3f":"#d33"}));
+  drawBars("cScale",it,{min:0,max:Math.max(1.8,...it.map(i=>i.v))+.3,ref:1,ticks:[0,.5,1,1.5]});
+
+  // targets
+  const tn=Object.keys(TARGETS).filter(t=>t!=="Custom");
+  const tv=tn.map(t=>solve({...S,sigma:TARGETS[t]}).Rmax/1e3);
+  drawBars("cTgt",tn.map((t,i)=>({n:t,v:tv[i],t:fmt(tv[i],3)+" km",c:"#2f6fbe"})),
+           {log:1,min:Math.min(...tv)/2,max:Math.max(...tv)*3});
+
+  // readout
+  const ru=r.Runamb;
+  let txt=`λ = ${(r.lam*100).toFixed(2)} cm     G = ${(10*Math.log10(r.G)).toFixed(1)} dB (${Math.round(r.G).toLocaleString()})     Ae = ${r.Ae.toFixed(3)} m²\n`+
+          `F = ${r.F.toFixed(2)}     Smin = ${r.Smin.toExponential(3)} W (${(10*Math.log10(r.Smin)+30).toFixed(1)} dBm)\n\n`+
+          `Rmax = ${(Rm/1e3).toLocaleString("en-US",{maximumFractionDigits:2})} km\n`+
+          `Unambiguous range = ${(ru/1e3).toLocaleString("en-US",{maximumFractionDigits:1})} km  (PRF ${fmt(S.prf,3)} kHz)\n`;
+  let html=txt.replace(/&/g,"&amp;").replace(/</g,"&lt;");
+  if(Rm>ru) html+=`<span class="warn">\n⚠ Rmax > unambiguous range: echoes beyond ${(ru/1e3).toFixed(0)} km fold back as nearer targets.\n   Max PRF for this Rmax: ${Math.round(C/(2*Rm)).toLocaleString()} Hz</span>\n`;
+  html+=`\nNote: Rmax ∝ 1/√λ at fixed aperture (Eq 3-9),\n      Rmax ∝ √λ at fixed gain (Eq 3-10).`;
+  document.getElementById("readout").innerHTML=html;
+}
+
+/* ---------- lecture self-check ---------- */
+document.getElementById("btnTest").addEventListener("click",()=>{
+  const R1=rmaxGain(500e3,2000,20,0.03,1e-12)/1e3;
+  const sg=Math.pow(50e3,4)*Math.pow(FP,3)*1e-12/(250e3*4000*4000*0.03*0.03);
+  const prf=C/(2*250e3);
+  const lam=.03,Ae=2000*lam*lam/FP, R9=rmaxAper(500e3,Ae,20,lam,1e-12)/1e3;
+  const ok=(a,b,t)=>Math.abs(a-b)<t?'<span class="ok">✓</span>':'✗';
+  document.getElementById("test").innerHTML=
+   `${ok(R1,65.3,.2)} Problem 1: Rmax = ${R1.toFixed(1)} km (lecture 65.3 km)<br>`+
+   `${ok(sg,3.45,.02)} Problem 2: σ = ${sg.toFixed(2)} m² (lecture 3.45 m²)<br>`+
+   `${ok(prf,600,1e-6)} Problem 3: PRF max = ${prf.toFixed(0)} Hz (lecture 600 Hz)<br>`+
+   `${ok(R9,R1,1e-6)} Eq 3-9 and Eq 3-10 agree: ${R9.toFixed(3)} km vs ${R1.toFixed(3)} km`;
+});
+
+window.addEventListener("resize",draw);
+draw();
+</script>
+</body>
+</html>
